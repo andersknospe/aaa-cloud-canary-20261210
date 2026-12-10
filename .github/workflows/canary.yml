@@ -1,0 +1,53 @@
+name: AAA two-page canary
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/canary.yml
+      - aaa_parse.py
+      - canary.py
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CDP websocket client
+        run: python -m pip install --disable-pip-version-check websocket-client==1.9.2
+      - name: Check two pages, HTTP then headful Chrome if needed
+        run: xvfb-run -a python -u canary.py --output-dir artifacts
+      - name: Print bounded evidence bundle to job log
+        if: always()
+        run: |
+          python - <<'PY'
+          import base64, io, pathlib, tarfile, textwrap
+          root = pathlib.Path('artifacts')
+          report = root / 'results.json'
+          print('AAA_CANARY_RESULTS_BEGIN')
+          print(report.read_text()[:32768] if report.exists() else '{"error":"No results file"}')
+          print('AAA_CANARY_RESULTS_END')
+          buffer = io.BytesIO()
+          with tarfile.open(fileobj=buffer, mode='w:gz') as bundle:
+              for name in ('results.json', 'us-http.html', 'mi-http.html', 'us-chrome.html', 'mi-chrome.html'):
+                  path = root / name
+                  if path.is_file():
+                      if path.stat().st_size > (32768 if name.endswith('.json') else 5000000):
+                          raise ValueError('Evidence file exceeds size limit')
+                      bundle.add(path, arcname=name)
+          if buffer.tell() > 2000000:
+              raise ValueError('Compressed evidence exceeds log size limit')
+          print('AAA_CANARY_BUNDLE_BEGIN')
+          print('\n'.join(textwrap.wrap(base64.b64encode(buffer.getvalue()).decode(), 100)))
+          print('AAA_CANARY_BUNDLE_END')
+          PY
